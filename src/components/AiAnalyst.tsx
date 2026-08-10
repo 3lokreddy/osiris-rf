@@ -154,11 +154,90 @@ function buildContext(data: DashboardData): IntelligenceContext {
     source: ev.source || 'GDELT',
   }));
 
+  const jamZones = (data.gps_jamming as Array<{
+    lat: number;
+    lng: number;
+    nac_p?: number;
+    callsign?: string;
+    severity?: string;
+  }> | undefined) || [];
+
+  const fusionSignals = (data.ew_signals as Array<{
+    id?: string;
+    name?: string;
+    lat: number;
+    lng: number;
+    threat?: string;
+    classification?: string;
+    emitterClass?: string;
+    centerHz?: number;
+    bearingDeg?: number;
+    source?: string;
+    feed?: string;
+    confidence?: number;
+    timestamp?: string;
+    associatedTrackIds?: string[];
+    associatedSensorIds?: string[];
+  }> | undefined) || [];
+
+  const signalsFromJam = jamZones.slice(0, 20).map((z, i) => ({
+    id: `gpsjam-${i}`,
+    name: z.callsign ? `GPS JAM · ${z.callsign}` : 'GPS JAMMING',
+    latitude: z.lat,
+    longitude: z.lng,
+    threat: (z.severity || 'ELEVATED').toUpperCase(),
+    classification: 'UNCLASSIFIED',
+    emitterClass: 'jammer',
+    centerHz: 1_575_420_000,
+    source: 'osiris',
+    feed: 'adsb-gps-jamming',
+    confidence: typeof z.nac_p === 'number' ? Math.max(0.4, 1 - z.nac_p / 11) : 0.7,
+    timestamp: new Date().toISOString(),
+  }));
+
+  const signalsFromFusion = fusionSignals.slice(0, 20).map((s, i) => ({
+    id: s.id || `ew-${i}`,
+    name: s.name || 'RF SIGNAL',
+    latitude: s.lat,
+    longitude: s.lng,
+    threat: s.threat || 'ELEVATED',
+    classification: s.classification || 'UNCLASSIFIED',
+    emitterClass: s.emitterClass,
+    centerHz: s.centerHz,
+    bearingDeg: s.bearingDeg,
+    source: s.source || 'polybolos',
+    feed: s.feed || 'fusion',
+    confidence: s.confidence ?? 0.7,
+    timestamp: s.timestamp || new Date().toISOString(),
+    associatedTrackIds: s.associatedTrackIds,
+    associatedSensorIds: s.associatedSensorIds,
+  }));
+
+  const associations = ((data.fusion_associations as Array<{
+    id?: string;
+    kind?: string;
+    fromId: string;
+    toId: string;
+    confidence?: number;
+    distanceM?: number;
+    rationale?: string;
+  }> | undefined) || []).slice(0, 15).map((l, i) => ({
+    id: l.id || `assoc-${i}`,
+    kind: l.kind || 'signal-track',
+    fromId: l.fromId,
+    toId: l.toId,
+    confidence: l.confidence ?? 0.5,
+    distanceM: l.distanceM,
+    rationale: l.rationale,
+  }));
+
   return {
     earthquakes,
     news,
     threats,
     cyberAlerts: [],
+    signals: [...signalsFromFusion, ...signalsFromJam].slice(0, 25),
+    associations,
     timestamp: new Date().toISOString(),
   };
 }

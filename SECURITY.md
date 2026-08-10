@@ -11,6 +11,14 @@ The OSIRIS Project provides powerful Open Source Intelligence (OSINT) and cybers
 
 The creators and contributors of OSIRIS are not responsible for any misuse or damage caused by this software. Use it responsibly and ethically.
 
+## RF / SIGINT Fusion (Defensive COP)
+
+Polybolos fuses **detection metadata** from open sources (e.g. ADS-B GPS-jamming heuristics) and authenticated closed ingest (`/api/sdk/ingest`) into a Common Operating Picture.
+
+**Allowed:** geolocated RF detections, DF bearings, emitter class, frequency/bandwidth summaries, association links to tracks/CCTV, and classification-gated INTEL products.
+
+**Not allowed in this repository:** raw IQ capture, demodulators, communications intercept content, or offensive collection tooling. Closed partners must keep waveforms off-box. Deployments MUST set `SDK_MAX_CLASSIFICATION` appropriately; the public MapLibre path never renders entities above FOUO.
+
 ## Reporting a Vulnerability
 
 We take the security of our project seriously. If you discover a security vulnerability within the OSIRIS codebase itself, please do not disclose it publicly.

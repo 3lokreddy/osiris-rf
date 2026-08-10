@@ -21,6 +21,8 @@ import GlobalStatusBar from '@/components/GlobalStatusBar';
 import LiveAlerts from '@/components/LiveAlerts';
 import WorldRemote from '@/components/WorldRemote';
 import ArcGISPanel from '@/components/ArcGISPanel';
+import { PolybolosClient } from '@/lib/sdk/PolybolosClient';
+import { Classification, EntityType } from '@/lib/sdk/types';
 const OsirisMap = dynamic(() => import('@/components/OsirisMap'), { ssr: false });
 const LayerPanel = dynamic(() => import('@/components/LayerPanel'));
 const CameraViewer = dynamic(() => import('@/components/CameraViewer'));
@@ -92,6 +94,16 @@ export default function Dashboard() {
   const dataRef = useRef<any>({});
   const [dataVersion, setDataVersion] = useState(0);
   const data = dataRef.current;
+  const [fusionOverlay, setFusionOverlay] = useState<{
+    ew_signals: any[];
+    fusion_links: any[];
+    fusion_associations: any[];
+    sdk_entities: any[];
+  }>({ ew_signals: [], fusion_links: [], fusion_associations: [], sdk_entities: [] });
+  const mapData = useMemo(
+    () => ({ ...data, ...fusionOverlay }),
+    [dataVersion, fusionOverlay, data]
+  );
 
   const [backendStatus, setBackendStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [mapView, setMapView] = useState({ zoom: 2.5, latitude: 20 });
@@ -244,11 +256,13 @@ export default function Dashboard() {
     global_incidents: true,
     war_alerts: false,
     gps_jamming: false,
+    ew_rf: false,
     day_night: true,
     cables: true,
     sdk_sea: true,
     sdk_air: true,
     sdk_naval: true,
+    sdk_ew: true,
     terrain_3d: false,
     malware: false,
     cyber_attacks: false,
@@ -632,84 +646,169 @@ export default function Dashboard() {
 
   // Reactive layer fetch: handled by layerFetchedRef above (no duplicate)
 
-  // ── OSIRIS SDK — Intelligence Fusion Layer ──
-  // Produces node coordinates for the SDK network mesh visualization.
-  // Does NOT duplicate existing layer visuals — SDK layer is LINES ONLY.
-  // Cameras are excluded — they have their own dedicated layer.
+  // ── OSIRIS SDK — Intelligence Fusion Layer (Polybolos L0–L3) ──
+  // Produces EW SIGNAL entities, association mesh links, and intel stubs.
+  // Does NOT duplicate existing layer visuals for cameras — CCTV stays dedicated.
   useEffect(() => {
-    const anyActive = activeLayers.sdk_sea || activeLayers.sdk_air || activeLayers.sdk_naval;
+    const anyActive =
+      activeLayers.sdk_sea ||
+      activeLayers.sdk_air ||
+      activeLayers.sdk_naval ||
+      activeLayers.sdk_ew ||
+      activeLayers.ew_rf;
+
     if (!anyActive) {
-      dataRef.current = { ...dataRef.current, sdk_entities: [] };
+      setFusionOverlay({
+        sdk_entities: [],
+        ew_signals: [],
+        fusion_links: [],
+        fusion_associations: [],
+      });
       return;
     }
 
+    const client = new PolybolosClient({
+      osirisBaseUrl: '',
+      maxClassification: Classification.UNCLASSIFIED,
+    });
+
+    client.ingestOsirisData({
+      commercial_flights: data.commercial_flights,
+      private_flights: data.private_flights,
+      private_jets: data.private_jets,
+      military_flights: data.military_flights,
+      maritime_ships: data.maritime_ships,
+      satellites: data.satellites,
+      earthquakes: data.earthquakes,
+      fires: data.fires,
+      cameras: (data.cameras || []).slice(0, 80),
+      radiation: data.radiation,
+      gps_jamming: data.gps_jamming,
+      rf_signals: data.rf_signals,
+    });
+
+    const entities = client.getEntities();
+    const signals = entities.filter((e) => e.entityType === EntityType.SIGNAL || e.domain === 'EW');
+    const associations = client.getAssociations();
+    const assocFc = client.associationsToGeoJSON();
+
     const sdkEntities: any[] = [];
 
-    // Air domain (nodes only — no visual duplication)
-    const allFlights = [
-      ...(data.commercial_flights || []),
-      ...(data.private_flights || []),
-      ...(data.private_jets || []),
-      ...(data.military_flights || []),
-    ];
-    // Sample flights to keep it clean (every Nth)
-    const flightStep = Math.max(1, Math.floor(allFlights.length / 60));
-    for (let i = 0; i < allFlights.length; i += flightStep) {
-      const f = allFlights[i];
-      if (!f.lat || !f.lng) continue;
-      sdkEntities.push({
-        type: 'Feature', geometry: { type: 'Point', coordinates: [f.lng, f.lat] },
-        properties: { domain: 'AIR', name: f.callsign?.trim() || 'TRACK', source: 'ADS-B / OpenSky' },
-      });
-    }
-
-    // Sea domain
-    const ships = data.maritime_ships || [];
-    const shipStep = Math.max(1, Math.floor(ships.length / 60));
-    for (let i = 0; i < ships.length; i += shipStep) {
-      const s = ships[i];
-      if (!s.lat || !s.lng) continue;
-      sdkEntities.push({
-        type: 'Feature', geometry: { type: 'Point', coordinates: [s.lng, s.lat] },
-        properties: { domain: 'SEA', name: s.name || `MMSI-${s.mmsi}`, source: 'AIS Stream' },
-      });
-    }
-
-    // Events — Earthquakes
-    if (data.earthquakes?.length) {
-      for (const eq of data.earthquakes) {
-        if (!eq.lat || !eq.lng) continue;
+    // Sample air/sea for mesh nodes (legacy SDK viz)
+    if (activeLayers.sdk_air || activeLayers.sdk_sea || activeLayers.sdk_naval) {
+      const allFlights = [
+        ...(data.commercial_flights || []),
+        ...(data.private_flights || []),
+        ...(data.private_jets || []),
+        ...(data.military_flights || []),
+      ];
+      const flightStep = Math.max(1, Math.floor(allFlights.length / 60));
+      for (let i = 0; i < allFlights.length; i += flightStep) {
+        const f = allFlights[i];
+        if (!f.lat || !f.lng) continue;
         sdkEntities.push({
-          type: 'Feature', geometry: { type: 'Point', coordinates: [eq.lng, eq.lat] },
-          properties: { domain: 'LAND', name: `M${eq.magnitude} ${eq.place || ''}`, source: 'USGS' },
+          type: 'Feature', geometry: { type: 'Point', coordinates: [f.lng, f.lat] },
+          properties: { domain: 'AIR', name: f.callsign?.trim() || 'TRACK', source: 'ADS-B / OpenSky' },
         });
+      }
+
+      const ships = data.maritime_ships || [];
+      const shipStep = Math.max(1, Math.floor(ships.length / 60));
+      for (let i = 0; i < ships.length; i += shipStep) {
+        const s = ships[i];
+        if (!s.lat || !s.lng) continue;
+        sdkEntities.push({
+          type: 'Feature', geometry: { type: 'Point', coordinates: [s.lng, s.lat] },
+          properties: { domain: 'SEA', name: s.name || `MMSI-${s.mmsi}`, source: 'AIS Stream' },
+        });
+      }
+
+      if (data.earthquakes?.length) {
+        for (const eq of data.earthquakes) {
+          if (!eq.lat || !eq.lng) continue;
+          sdkEntities.push({
+            type: 'Feature', geometry: { type: 'Point', coordinates: [eq.lng, eq.lat] },
+            properties: { domain: 'LAND', name: `M${eq.magnitude} ${eq.place || ''}`, source: 'USGS' },
+          });
+        }
+      }
+
+      if (data.gdelt?.length) {
+        for (const g of data.gdelt) {
+          if (!g.lat || !g.lng) continue;
+          sdkEntities.push({
+            type: 'Feature', geometry: { type: 'Point', coordinates: [g.lng, g.lat] },
+            properties: { domain: 'INTEL', name: g.name || 'GDELT Event', source: 'GDELT Project' },
+          });
+        }
+      }
+
+      if (data.news?.length) {
+        for (const n of data.news) {
+          if (!n.coords || n.coords.length < 2) continue;
+          sdkEntities.push({
+            type: 'Feature', geometry: { type: 'Point', coordinates: [n.coords[1], n.coords[0]] },
+            properties: { domain: 'INTEL', name: n.title || 'SIGINT', source: n.source || 'RSS Feed' },
+          });
+        }
       }
     }
 
-    // GDELT events
-    if (data.gdelt?.length) {
-      for (const g of data.gdelt) {
-        if (!g.lat || !g.lng) continue;
-        sdkEntities.push({
-          type: 'Feature', geometry: { type: 'Point', coordinates: [g.lng, g.lat] },
-          properties: { domain: 'INTEL', name: g.name || 'GDELT Event', source: 'GDELT Project' },
-        });
-      }
-    }
+    // EW SIGNAL features for map + AI context (UNCLASS only — client maxClassification)
+    const ew_signals = signals
+      .filter((s) => s.classification === Classification.UNCLASSIFIED || s.classification === Classification.FOUO)
+      .slice(0, 120)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        lat: s.position.lat,
+        lng: s.position.lng,
+        threat: s.threat,
+        classification: s.classification,
+        emitterClass: (s.properties?.rf as { emitterClass?: string } | undefined)?.emitterClass,
+        centerHz: (s.properties?.rf as { centerHz?: number } | undefined)?.centerHz,
+        bearingDeg: (s.properties?.rf as { bearingDeg?: number } | undefined)?.bearingDeg,
+        source: s.source.provider,
+        feed: s.source.feed,
+        confidence: s.source.confidence,
+        timestamp: s.timestamp,
+        color: s.display.color,
+        glow: s.display.glow,
+        associatedTrackIds: (s.properties?.associations as Array<{ kind: string; toId: string; fromId: string }> | undefined)
+          ?.filter((a) => a.kind === 'signal-track')
+          .map((a) => (a.fromId === s.id ? a.toId : a.fromId)),
+        associatedSensorIds: (s.properties?.associations as Array<{ kind: string; toId: string; fromId: string }> | undefined)
+          ?.filter((a) => a.kind === 'signal-sensor')
+          .map((a) => (a.fromId === s.id ? a.toId : a.fromId)),
+      }));
 
-    // News intel
-    if (data.news?.length) {
-      for (const n of data.news) {
-        if (!n.coords || n.coords.length < 2) continue;
-        sdkEntities.push({
-          type: 'Feature', geometry: { type: 'Point', coordinates: [n.coords[1], n.coords[0]] },
-          properties: { domain: 'INTEL', name: n.title || 'SIGINT', source: n.source || 'RSS Feed' },
-        });
-      }
-    }
+    const fusion_links = activeLayers.sdk_ew ? assocFc.features : [];
+    const fusion_associations = associations.slice(0, 50).map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      fromId: a.fromId,
+      toId: a.toId,
+      confidence: a.confidence,
+      distanceM: a.distanceM,
+      rationale: a.rationale,
+    }));
 
-    dataRef.current = { ...dataRef.current, sdk_entities: sdkEntities };
-  }, [dataVersion, activeLayers.sdk_sea, activeLayers.sdk_air, activeLayers.sdk_naval]);
+    setFusionOverlay({
+      sdk_entities: sdkEntities,
+      ew_signals,
+      fusion_links,
+      fusion_associations,
+    });
+
+    client.destroy();
+  }, [
+    dataVersion,
+    activeLayers.sdk_sea,
+    activeLayers.sdk_air,
+    activeLayers.sdk_naval,
+    activeLayers.sdk_ew,
+    activeLayers.ew_rf,
+  ]);
 
   const totalFlights = useMemo(() => (
     (data.commercial_flights?.length||0)+(data.private_flights?.length||0)+(data.private_jets?.length||0)+(data.military_flights?.length||0)
@@ -917,7 +1016,7 @@ export default function Dashboard() {
       <ErrorBoundary name="Map">
         <OsirisMap 
           key={osirisTheme}
-          data={data} 
+          data={mapData} 
           activeLayers={activeLayers} 
           projection={mapProjection} 
           mapStyle={mapStyle === 'satellite' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' : 'dark'} 
@@ -1213,7 +1312,7 @@ export default function Dashboard() {
           <AnimatePresence>
             {showAlerts && (
               <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="absolute right-12 top-1/2 -translate-y-1/2 w-80">
-                <LiveAlerts data={data} onLocate={(lat, lng) => setFlyToLocation({ lat, lng, ts: Date.now() })} onWatchFeed={(url, name) => { setLiveFeedUrl(url); setLiveFeedName(name); }} />
+                <LiveAlerts data={mapData} onLocate={(lat, lng) => setFlyToLocation({ lat, lng, ts: Date.now() })} onWatchFeed={(url, name) => { setLiveFeedUrl(url); setLiveFeedName(name); }} />
               </motion.div>
             )}
           </AnimatePresence>
