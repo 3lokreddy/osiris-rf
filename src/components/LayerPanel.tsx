@@ -44,6 +44,7 @@ const LAYER_GROUPS: LayerGroupDef[] = [
     icon: Network,
     layers: [
       { key: 'sdk_sea', label: 'Maritime Lines', dataKey: 'sdk_entities' },
+      { key: 'sdk_ew', label: 'EW Fusion Links', dataKey: 'fusion_links' },
     ],
   },
   {
@@ -106,6 +107,7 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: 'infrastructure', label: 'Nuclear Facilities', dataKey: 'infrastructure' },
       { key: 'global_incidents', label: 'Global Incidents', dataKey: 'gdelt' },
       { key: 'gps_jamming', label: 'GPS Jamming', dataKey: 'gps_jamming' },
+      { key: 'ew_rf', label: 'EW / RF Signals', dataKey: 'ew_signals' },
     ],
   },
   {

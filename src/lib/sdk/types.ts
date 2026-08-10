@@ -43,6 +43,71 @@ export enum Classification {
   SECRET       = 'SECRET',
 }
 
+/** RF modulation vocabulary for SIGNAL entities (detection metadata only). */
+export type RfModulation = 'AM' | 'FM' | 'PSK' | 'FHSS' | 'unknown';
+
+/** Coarse emitter taxonomy for COP rendering — not intercept content. */
+export type RfEmitterClass =
+  | 'radar'
+  | 'comms'
+  | 'jammer'
+  | 'ais'
+  | 'adsb'
+  | 'unknown';
+
+/**
+ * RF detection metadata carried on EntityType.SIGNAL properties.rf
+ * No raw IQ / COMINT content — geolocation, DF, and spectrum summary only.
+ */
+export interface RfSignalProperties {
+  centerHz: number;
+  bandwidthHz?: number;
+  modulation?: RfModulation | string;
+  powerDbm?: number;
+  snrDb?: number;
+  bearingDeg?: number;
+  dfQuality?: number;
+  emitterClass?: RfEmitterClass | string;
+}
+
+export interface ObservationWindow {
+  start: string;
+  end: string;
+}
+
+/** Association edge between two COP entities (L1 fusion). */
+export type AssociationKind =
+  | 'signal-track'
+  | 'signal-sensor'
+  | 'signal-signal'
+  | 'track-sensor'
+  | 'fused-hypothesis';
+
+export interface AssociationLink {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: AssociationKind;
+  /** 0.0–1.0 association confidence */
+  confidence: number;
+  /** Distance used for the gate (meters) */
+  distanceM?: number;
+  /** ISO timestamps of contributing observations */
+  timestamp: string;
+  /** Optional map domain hint for mesh styling */
+  domain?: Domain;
+  /** Human-readable rationale */
+  rationale?: string;
+}
+
+/** Provenance chain for EntityType.INTEL products. */
+export interface IntelProvenance {
+  derivedFrom: string[];
+  associationIds?: string[];
+  summary?: string;
+  confidence?: number;
+}
+
 // ── Core Entity Interface ──────────────────────────────────────────
 
 export interface PolybolosEntity {
@@ -71,7 +136,12 @@ export interface PolybolosEntity {
   /** ISO 8601 timestamp of last observation */
   timestamp: string;
   /** Extended properties (domain-specific) */
-  properties: Record<string, unknown>;
+  properties: Record<string, unknown> & {
+    rf?: RfSignalProperties;
+    observationWindow?: ObservationWindow;
+    associations?: AssociationLink[];
+    provenance?: IntelProvenance;
+  };
   /** Visual rendering hints */
   display: EntityDisplay;
 }
@@ -138,8 +208,12 @@ export interface PolybolosClientConfig {
   osirisBaseUrl: string;
   /** Optional Lattice configuration */
   lattice?: LatticeConfig;
+  /** Max classification visible on public COP (default UNCLASSIFIED) */
+  maxClassification?: Classification;
   /** Entity update callback */
   onEntityUpdate?: (entities: PolybolosEntity[]) => void;
+  /** Association link update callback */
+  onAssociationUpdate?: (links: AssociationLink[]) => void;
   /** Connection status callback */
   onStatusChange?: (status: SDKStatus) => void;
 }
@@ -148,6 +222,7 @@ export interface SDKStatus {
   connected: boolean;
   feedCount: number;
   entityCount: number;
+  associationCount?: number;
   latticeStatus: LatticeConnectionStatus;
   lastUpdate: string;
   uptime: number;
@@ -158,6 +233,7 @@ export interface SDKStatus {
 export type StreamEventType =
   | 'entity_update'
   | 'entity_remove'
+  | 'association_update'
   | 'status'
   | 'heartbeat'
   | 'alert';
@@ -165,7 +241,7 @@ export type StreamEventType =
 export interface StreamEvent {
   type: StreamEventType;
   timestamp: string;
-  payload: PolybolosEntity[] | SDKStatus | { id: string }[];
+  payload: PolybolosEntity[] | AssociationLink[] | SDKStatus | { id: string }[];
 }
 
 // ── Ingestion Types (External Push) ────────────────────────────────
@@ -183,5 +259,26 @@ export interface IngestResult {
   accepted: number;
   rejected: number;
   errors: string[];
+  associationsCreated?: number;
   timestamp: string;
+}
+
+/** Closed-source RF/SIGINT detection push format (partner JSON). */
+export interface RfSigintDetection {
+  id: string;
+  name?: string;
+  position: {
+    lat: number;
+    lng: number;
+    alt?: number;
+  };
+  rf: RfSignalProperties;
+  timestamp?: string;
+  classification?: Classification | string;
+  threat?: ThreatLevel | string;
+  confidence?: number;
+  /** Optional linked track / sensor id from partner COP */
+  linkedTrackId?: string;
+  observationWindow?: ObservationWindow;
+  properties?: Record<string, unknown>;
 }

@@ -574,30 +574,40 @@ export const API_GROUPS: ApiGroup[] = [
     id: 'sdk',
     title: 'Polybolos SDK',
     blurb:
-      'Push entities from an external platform into the Common Operating Picture, and stream the merged picture back out.',
+      'Push entities from an external platform into the Common Operating Picture, and stream the merged picture back out. Supports open OSINT translators plus closed RF/SIGINT SIGNAL detections with L1/L2 fusion.',
     endpoints: [
       {
         path: '/api/sdk/ingest',
         method: 'POST',
-        summary: 'Accepts Polybolos-format entities from an external system and merges them into the map.',
-        returns: ['accepted', 'rejected', 'errors', 'timestamp'],
-        env: ['SDK_INGEST_KEY'],
+        summary: 'Accepts Polybolos-format entities (tracks, EW SIGNAL / RF-DF detections) and merges them into the map with association + surveillance correlation.',
+        returns: ['accepted', 'rejected', 'associationsCreated', 'errors', 'timestamp'],
+        env: ['SDK_INGEST_KEY', 'SDK_INGEST_SOURCES', 'SDK_MAX_CLASSIFICATION'],
         requiresAuth: true,
         notes:
-          'Each entity needs `id`, `position.lat`, and `position.lng`; everything else is defaulted. Stored ids are namespaced to `ext-{source}-{id}`, so two platforms can push the same id safely. Fails closed: 503 when `SDK_INGEST_KEY` is unset, 401 on key mismatch, 400 on a malformed payload.',
+          'Each entity needs `id`, `position.lat`, and `position.lng`. SIGNAL/EW entities also require `properties.rf.centerHz` (Hz). Optional top-level `rfDetections[]` uses the RfSigintAdapter. Classification may not exceed the source key ceiling. Stored track ids are namespaced to `ext-{source}-{id}`; RF ids use `rf-{source}-{id}`. Fails closed: 503 when no ingest keys configured, 401 on key mismatch, 400 on a malformed payload. No raw IQ / COMINT content.',
         bodyExample: `{
-  "source": "lattice",
+  "source": "rf-partner",
   "apiKey": "$SDK_INGEST_KEY",
   "entities": [
     {
-      "id": "TRK-4471",
-      "name": "UNKNOWN SURFACE CONTACT",
-      "domain": "SEA",
-      "entityType": "TRACK",
-      "position": { "lat": 36.14, "lng": -5.35, "heading": 271, "speed": 14.2 },
-      "threat": "UNKNOWN",
-      "classification": "UNCLASSIFIED",
-      "confidence": 0.86
+      "id": "SIG-991",
+      "name": "DF CONTACT",
+      "domain": "EW",
+      "entityType": "SIGNAL",
+      "position": { "lat": 54.52, "lng": 18.55 },
+      "threat": "HIGH",
+      "classification": "FOUO",
+      "confidence": 0.82,
+      "properties": {
+        "rf": {
+          "centerHz": 1575420000,
+          "bandwidthHz": 2000000,
+          "modulation": "unknown",
+          "emitterClass": "jammer",
+          "bearingDeg": 142,
+          "dfQuality": 0.7
+        }
+      }
     }
   ]
 }`,
@@ -605,16 +615,17 @@ export const API_GROUPS: ApiGroup[] = [
       {
         path: '/api/sdk/ingest',
         method: 'GET',
-        summary: 'Reports how many external entities are currently held, plus recent ingest history.',
-        returns: ['sdk', 'version', 'entityCount', 'recentIngestions', 'timestamp'],
+        summary: 'Reports how many external entities / associations are currently held, plus recent ingest history.',
+        returns: ['sdk', 'version', 'entityCount', 'associationCount', 'recentIngestions', 'maxClassification', 'timestamp'],
       },
       {
         path: '/api/sdk/stream',
         method: 'GET',
-        summary: 'Server-Sent Events stream of normalised entities as they arrive.',
+        summary: 'Server-Sent Events stream of normalised entities and association links as they arrive.',
         returns: ['…SSE event stream'],
+        env: ['SDK_MAX_CLASSIFICATION'],
         notes:
-          'Opens with a `status` event carrying `connected`, `entityCount`, `feedCount`, `latticeStatus`, and `lastUpdate`. Consume with `EventSource`, not `fetch`.',
+          'Opens with a `status` event carrying `connected`, `entityCount`, `associationCount`, `feedCount`, `latticeStatus`, `maxClassification`, and `lastUpdate`. Emits `entity_update` and `association_update` payloads filtered by `SDK_MAX_CLASSIFICATION`. Consume with `EventSource`, not `fetch`.',
       },
     ],
   },

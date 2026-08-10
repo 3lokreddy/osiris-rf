@@ -9,17 +9,22 @@
  * ╚══════════════════════════════════════════════════════════════════╝
  */
 
+import { correlateSurveillance } from './correlation';
+import { filterByMaxClassification } from './classification';
+import { createIntelProducts } from './intelProducts';
+import { LatticeAdapter } from './LatticeAdapter';
+import { RfSigintAdapter } from './RfSigintAdapter';
 import {
+  type AssociationLink,
   type PolybolosEntity,
   type PolybolosClientConfig,
   type SDKStatus,
-  type LatticeConnectionStatus,
+  type RfSigintDetection,
+  Classification,
   Domain,
   EntityType,
   ThreatLevel,
-  Classification,
 } from './types';
-import { LatticeAdapter } from './LatticeAdapter';
 
 // ── OSIRIS Feed → Entity Translators ───────────────────────────────
 
@@ -155,20 +160,129 @@ function translateRadiation(stations: any[]): PolybolosEntity[] {
   }));
 }
 
+/**
+ * Open-source GPS jamming heuristic (ADS-B nac_p) → EW SIGNAL entities.
+ * GPS L1 center ≈ 1575.42 MHz — metadata only, not IQ.
+ */
+export function translateGpsJamming(zones: any[]): PolybolosEntity[] {
+  if (!zones?.length) return [];
+  return zones.map((z: any, i: number) => {
+    const severity = String(z.severity || 'elevated').toLowerCase();
+    const threat =
+      severity === 'critical' || severity === 'high'
+        ? ThreatLevel.HIGH
+        : severity === 'low'
+          ? ThreatLevel.LOW
+          : ThreatLevel.ELEVATED;
+    const idBase = z.id || z.callsign || `${z.lat?.toFixed?.(3)}-${z.lng?.toFixed?.(3)}-${i}`;
+    return {
+      id: `osiris-ew-gpsjam-${idBase}`,
+      name: z.callsign ? `GPS JAM · ${String(z.callsign).trim()}` : 'GPS JAMMING',
+      domain: Domain.EW,
+      entityType: EntityType.SIGNAL,
+      position: { lat: z.lat, lng: z.lng },
+      threat,
+      classification: Classification.UNCLASSIFIED,
+      source: {
+        provider: 'osiris',
+        feed: 'adsb-gps-jamming',
+        originalId: String(idBase),
+        confidence: typeof z.nac_p === 'number' ? Math.max(0.4, 1 - z.nac_p / 11) : 0.7,
+      },
+      timestamp: z.timestamp || new Date().toISOString(),
+      properties: {
+        rf: {
+          centerHz: 1_575_420_000,
+          bandwidthHz: 2_000_000,
+          modulation: 'unknown',
+          emitterClass: 'jammer',
+          snrDb: typeof z.nac_p === 'number' ? -z.nac_p : undefined,
+        },
+        nac_p: z.nac_p,
+        severity,
+        callsign: z.callsign,
+      },
+      display: {
+        color: '#D32F2F',
+        icon: 'dot-ew',
+        layerType: 'circle' as const,
+        glow: true,
+        scale: threat === ThreatLevel.HIGH ? 1.4 : 1.15,
+      },
+    };
+  });
+}
+
+/**
+ * Generic open RF detection list → SIGNAL entities (KiwiSDR / occupancy proxies).
+ */
+export function translateSignals(detections: any[]): PolybolosEntity[] {
+  if (!detections?.length) return [];
+  return detections.flatMap((d: any, i: number) => {
+    const centerHz = Number(d.centerHz ?? d.frequencyHz ?? d.freq_hz);
+    if (!Number.isFinite(centerHz) || centerHz <= 0) return [];
+    if (typeof d.lat !== 'number' || typeof d.lng !== 'number') return [];
+    const emitterClass = d.emitterClass || d.class || 'unknown';
+    return [{
+      id: `osiris-ew-sig-${d.id || i}`,
+      name: d.name || `RF ${String(emitterClass).toUpperCase()}`,
+      domain: Domain.EW,
+      entityType: EntityType.SIGNAL,
+      position: { lat: d.lat, lng: d.lng, alt: d.alt },
+      threat: d.threat === 'CRITICAL' ? ThreatLevel.CRITICAL
+        : d.threat === 'HIGH' ? ThreatLevel.HIGH
+          : d.threat === 'LOW' ? ThreatLevel.LOW
+            : ThreatLevel.ELEVATED,
+      classification: Classification.UNCLASSIFIED,
+      source: {
+        provider: 'osiris',
+        feed: d.feed || 'open-rf',
+        originalId: d.id?.toString(),
+        confidence: typeof d.confidence === 'number' ? d.confidence : 0.65,
+      },
+      timestamp: d.timestamp || new Date().toISOString(),
+      properties: {
+        rf: {
+          centerHz,
+          bandwidthHz: d.bandwidthHz,
+          modulation: d.modulation || 'unknown',
+          powerDbm: d.powerDbm,
+          snrDb: d.snrDb,
+          bearingDeg: d.bearingDeg,
+          dfQuality: d.dfQuality,
+          emitterClass,
+        },
+        observationWindow: d.observationWindow,
+      },
+      display: {
+        color: emitterClass === 'jammer' ? '#FF1744' : '#D500F9',
+        icon: 'dot-ew',
+        layerType: 'circle' as const,
+        glow: emitterClass === 'jammer',
+        scale: 1.1,
+      },
+    }];
+  });
+}
+
 // ── Main Client ────────────────────────────────────────────────────
 
 export class PolybolosClient {
   private config: PolybolosClientConfig;
   private latticeAdapter: LatticeAdapter | null = null;
+  private rfAdapter: RfSigintAdapter;
   private entityStore: Map<string, PolybolosEntity> = new Map();
+  private associationStore: Map<string, AssociationLink> = new Map();
   private startTime: number = Date.now();
   private updateInterval: ReturnType<typeof setInterval> | null = null;
   private sseConnection: EventSource | null = null;
+  private maxClassification: Classification;
 
   constructor(config: PolybolosClientConfig) {
     this.config = config;
+    this.maxClassification = config.maxClassification || Classification.UNCLASSIFIED;
+    this.rfAdapter = new RfSigintAdapter('partner-rf');
 
-    // Initialize Lattice adapter if configured
     if (config.lattice) {
       this.latticeAdapter = new LatticeAdapter(config.lattice);
     }
@@ -176,19 +290,13 @@ export class PolybolosClient {
 
   /** Initialize the SDK and connect all feeds */
   async initialize(): Promise<void> {
-    // Connect Lattice if configured
     if (this.latticeAdapter) {
       await this.latticeAdapter.connect();
     }
-
-    // Try SSE stream first (for real-time updates)
     this.connectSSE();
-
-    // Emit initial status
     this.config.onStatusChange?.(this.getStatus());
   }
 
-  /** Connect to the OSIRIS SSE stream endpoint */
   private connectSSE(): void {
     if (typeof EventSource === 'undefined') return;
 
@@ -204,7 +312,13 @@ export class PolybolosClient {
             for (const entity of data.payload) {
               this.entityStore.set(entity.id, entity);
             }
-            this.emitUpdate();
+            this.runFusion();
+          }
+          if (data.type === 'association_update' && Array.isArray(data.payload)) {
+            for (const link of data.payload as AssociationLink[]) {
+              this.associationStore.set(link.id, link);
+            }
+            this.config.onAssociationUpdate?.(this.getAssociations());
           }
         } catch {
           // Skip malformed events
@@ -221,89 +335,156 @@ export class PolybolosClient {
 
   /**
    * Ingest raw OSIRIS data and translate it into Polybolos entities.
-   * This is the primary method called by page.tsx to feed data into the SDK.
+   * Runs L1/L2 fusion after open-source normalization.
    */
   ingestOsirisData(data: Record<string, any>): void {
     const entities: PolybolosEntity[] = [];
 
-    // Air domain
     entities.push(...translateFlights(data.commercial_flights, 'commercial'));
     entities.push(...translateFlights(data.private_flights, 'private'));
     entities.push(...translateFlights(data.private_jets, 'jets'));
     entities.push(...translateFlights(data.military_flights, 'military'));
-
-    // Sea domain
     entities.push(...translateMaritime(data.maritime_ships || []));
-
-    // Space domain
     entities.push(...translateSatellites(data.satellites || []));
-
-    // Land domain — Events
     entities.push(...translateEarthquakes(data.earthquakes || []));
     entities.push(...translateFires(data.fires || []));
-
-    // Land domain — Sensors
     entities.push(...translateCCTV(data.cameras || []));
     entities.push(...translateRadiation(data.radiation || []));
 
-    // Store all
+    // EW open path
+    entities.push(...translateGpsJamming(data.gps_jamming || []));
+    entities.push(...translateSignals(data.rf_signals || data.signals || []));
+
     for (const entity of entities) {
       this.entityStore.set(entity.id, entity);
     }
 
-    // Merge Lattice entities
     if (this.latticeAdapter) {
       for (const entity of this.latticeAdapter.getEntities()) {
         this.entityStore.set(entity.id, entity);
       }
     }
 
+    for (const entity of this.rfAdapter.getEntities()) {
+      this.entityStore.set(entity.id, entity);
+    }
+
+    this.runFusion();
+  }
+
+  /** Push closed-source RF/SIGINT detections into the client COP. */
+  ingestRfDetections(detections: RfSigintDetection[]): PolybolosEntity[] {
+    const { accepted } = this.rfAdapter.ingest(detections);
+    for (const e of accepted) this.entityStore.set(e.id, e);
+    this.runFusion();
+    return accepted;
+  }
+
+  /** L1 associate + L2 correlate + L3 intel product stubs. */
+  private runFusion(): void {
+    const all = Array.from(this.entityStore.values());
+    const { entities, links, hypotheses } = correlateSurveillance(all, {
+      maxDistanceM: 50_000,
+      fuseConfidence: 0.45,
+    });
+
+    for (const e of entities) this.entityStore.set(e.id, e);
+    for (const h of hypotheses) this.entityStore.set(h.id, h);
+
+    const intel = createIntelProducts(
+      filterByMaxClassification(hypotheses, this.maxClassification)
+    );
+    for (const p of intel) this.entityStore.set(p.id, p);
+
+    this.associationStore.clear();
+    for (const l of links) this.associationStore.set(l.id, l);
+
     this.emitUpdate();
   }
 
-  /** Get all entities, optionally filtered by domain */
   getEntities(domain?: Domain): PolybolosEntity[] {
-    const all = Array.from(this.entityStore.values());
-    if (domain) return all.filter(e => e.domain === domain);
+    const all = filterByMaxClassification(
+      Array.from(this.entityStore.values()),
+      this.maxClassification
+    );
+    if (domain) return all.filter((e) => e.domain === domain);
     return all;
   }
 
-  /** Get entity count by domain */
+  getAssociations(): AssociationLink[] {
+    return Array.from(this.associationStore.values());
+  }
+
+  getSignals(): PolybolosEntity[] {
+    return this.getEntities().filter((e) => e.entityType === EntityType.SIGNAL);
+  }
+
   getEntityCountByDomain(): Record<Domain, number> {
     const counts = {} as Record<Domain, number>;
     for (const d of Object.values(Domain)) counts[d] = 0;
-    for (const entity of this.entityStore.values()) {
+    for (const entity of this.getEntities()) {
       counts[entity.domain] = (counts[entity.domain] || 0) + 1;
     }
     return counts;
   }
 
-  /** Get entities above a certain threat level */
   getThreats(minLevel: ThreatLevel = ThreatLevel.ELEVATED): PolybolosEntity[] {
     const levels = [ThreatLevel.NONE, ThreatLevel.LOW, ThreatLevel.ELEVATED, ThreatLevel.HIGH, ThreatLevel.CRITICAL];
     const minIndex = levels.indexOf(minLevel);
-    return Array.from(this.entityStore.values())
-      .filter(e => levels.indexOf(e.threat) >= minIndex);
+    return this.getEntities().filter((e) => levels.indexOf(e.threat) >= minIndex);
   }
 
-  /** Get current SDK status */
   getStatus(): SDKStatus {
     return {
       connected: true,
       feedCount: this.getActiveFeedCount(),
-      entityCount: this.entityStore.size,
+      entityCount: this.getEntities().length,
+      associationCount: this.associationStore.size,
       latticeStatus: this.latticeAdapter?.getStatus() || 'disconnected',
       lastUpdate: new Date().toISOString(),
       uptime: Date.now() - this.startTime,
     };
   }
 
-  /** Convert current entity store to GeoJSON FeatureCollection for MapLibre */
+  /** Association links as GeoJSON LineStrings for MapLibre sdk-links. */
+  associationsToGeoJSON(): GeoJSON.FeatureCollection {
+    const byId = new Map(this.getEntities().map((e) => [e.id, e]));
+    const features: GeoJSON.Feature[] = [];
+
+    for (const link of this.getAssociations()) {
+      const from = byId.get(link.fromId);
+      const to = byId.get(link.toId);
+      if (!from || !to) continue;
+      features.push({
+        type: 'Feature',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [from.position.lng, from.position.lat],
+            [to.position.lng, to.position.lat],
+          ],
+        },
+        properties: {
+          id: link.id,
+          domain: link.domain || Domain.EW,
+          kind: link.kind,
+          confidence: link.confidence,
+          color: '#D500F9',
+          fromName: from.name,
+          toName: to.name,
+          rationale: link.rationale,
+        },
+      });
+    }
+
+    return { type: 'FeatureCollection', features };
+  }
+
   toGeoJSON(domain?: Domain): GeoJSON.FeatureCollection {
     const entities = this.getEntities(domain);
     return {
       type: 'FeatureCollection',
-      features: entities.map(e => ({
+      features: entities.map((e) => ({
         type: 'Feature' as const,
         geometry: {
           type: 'Point' as const,
@@ -315,6 +496,7 @@ export class PolybolosClient {
           domain: e.domain,
           entityType: e.entityType,
           threat: e.threat,
+          classification: e.classification,
           color: e.display.color,
           icon: e.display.icon,
           heading: e.position.heading || 0,
@@ -329,28 +511,27 @@ export class PolybolosClient {
     };
   }
 
-  /** Shutdown the SDK */
   destroy(): void {
     if (this.updateInterval) clearInterval(this.updateInterval);
     if (this.sseConnection) this.sseConnection.close();
     if (this.latticeAdapter) this.latticeAdapter.disconnect();
+    this.rfAdapter.clear();
     this.entityStore.clear();
+    this.associationStore.clear();
   }
 
   private emitUpdate(): void {
-    this.config.onEntityUpdate?.(Array.from(this.entityStore.values()));
+    const entities = this.getEntities();
+    this.config.onEntityUpdate?.(entities);
+    this.config.onAssociationUpdate?.(this.getAssociations());
     this.config.onStatusChange?.(this.getStatus());
   }
 
   private getActiveFeedCount(): number {
-    let count = 0;
-    // Count OSIRIS feeds that have data
-    const feeds = ['commercial_flights', 'private_flights', 'military_flights', 'maritime_ships',
-      'satellites', 'earthquakes', 'fires', 'cameras', 'radiation'];
-    for (const feed of feeds) {
-      if (this.entityStore.size > 0) count++; // Simplified: if store has data, feeds are active
+    const feeds = new Set<string>();
+    for (const e of this.entityStore.values()) {
+      feeds.add(`${e.source.provider}:${e.source.feed}`);
     }
-    if (this.latticeAdapter && this.latticeAdapter.getEntityCount() > 0) count++;
-    return Math.min(count, feeds.length);
+    return feeds.size;
   }
 }

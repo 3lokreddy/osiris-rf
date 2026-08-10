@@ -1,4 +1,12 @@
-import { NextResponse } from 'next/server';
+import {
+  filterByMaxClassification,
+  resolveMaxClassificationFromEnv,
+} from '@/lib/sdk/classification';
+import {
+  getAssociationStore,
+  getEntityStore,
+  getSdkLastUpdate,
+} from '@/lib/sdk/store';
 
 /**
  * ╔══════════════════════════════════════════════════════════════════╗
@@ -6,50 +14,47 @@ import { NextResponse } from 'next/server';
  * ║  Server-Sent Events for real-time entity streaming              ║
  * ║                                                                 ║
  * ║  GET /api/sdk/stream → Opens an SSE connection that pushes      ║
- * ║  normalized Polybolos entities to the client in real-time.       ║
+ * ║  normalized Polybolos entities + association links.             ║
+ * ║  Classification filter: SDK_MAX_CLASSIFICATION (default UNCLASS)║
  * ╚══════════════════════════════════════════════════════════════════╝
  */
-
-// In-memory entity store shared across the SDK endpoints
-const globalForSDK = globalThis as unknown as {
-  sdkEntityStore: Map<string, any>;
-  sdkLastUpdate: number;
-};
-
-if (!globalForSDK.sdkEntityStore) {
-  globalForSDK.sdkEntityStore = new Map();
-  globalForSDK.sdkLastUpdate = Date.now();
-}
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const encoder = new TextEncoder();
+  const maxClass = resolveMaxClassificationFromEnv();
 
   const stream = new ReadableStream({
     start(controller) {
-      // Send initial status
       const statusEvent = {
         type: 'status',
         timestamp: new Date().toISOString(),
         payload: {
           connected: true,
-          entityCount: globalForSDK.sdkEntityStore.size,
-          feedCount: 9,
+          entityCount: filterByMaxClassification(
+            Array.from(getEntityStore().values()),
+            maxClass
+          ).length,
+          associationCount: getAssociationStore().size,
+          feedCount: 10,
           latticeStatus: 'disconnected',
           lastUpdate: new Date().toISOString(),
-          uptime: Date.now() - globalForSDK.sdkLastUpdate,
+          uptime: Date.now() - getSdkLastUpdate(),
+          maxClassification: maxClass,
         },
       };
       controller.enqueue(encoder.encode(`data: ${JSON.stringify(statusEvent)}\n\n`));
 
-      // Send heartbeat every 15 seconds
       const heartbeat = setInterval(() => {
         try {
           const hb = {
             type: 'heartbeat',
             timestamp: new Date().toISOString(),
-            payload: { entityCount: globalForSDK.sdkEntityStore.size },
+            payload: {
+              entityCount: getEntityStore().size,
+              associationCount: getAssociationStore().size,
+            },
           };
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(hb)}\n\n`));
         } catch {
@@ -57,19 +62,37 @@ export async function GET() {
         }
       }, 15000);
 
-      // Send entity updates every 5 seconds if data has changed
       let lastSentVersion = 0;
       const entityPush = setInterval(() => {
         try {
-          if (globalForSDK.sdkLastUpdate > lastSentVersion) {
-            lastSentVersion = globalForSDK.sdkLastUpdate;
-            const entities = Array.from(globalForSDK.sdkEntityStore.values()).slice(0, 500);
-            const event = {
-              type: 'entity_update',
-              timestamp: new Date().toISOString(),
-              payload: entities,
-            };
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+          const lastUpdate = getSdkLastUpdate();
+          if (lastUpdate > lastSentVersion) {
+            lastSentVersion = lastUpdate;
+            const entities = filterByMaxClassification(
+              Array.from(getEntityStore().values()),
+              maxClass
+            ).slice(0, 500);
+
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  type: 'entity_update',
+                  timestamp: new Date().toISOString(),
+                  payload: entities,
+                })}\n\n`
+              )
+            );
+
+            const associations = Array.from(getAssociationStore().values()).slice(0, 300);
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  type: 'association_update',
+                  timestamp: new Date().toISOString(),
+                  payload: associations,
+                })}\n\n`
+              )
+            );
           }
         } catch {
           clearInterval(entityPush);

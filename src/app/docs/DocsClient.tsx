@@ -411,6 +411,14 @@ docker compose up -d`}</Pre>
                   v: 'Shared secret for /api/sdk/ingest. The endpoint fails closed: while this is unset, ingestion is disabled and returns 503.',
                 },
                 {
+                  k: 'SDK_INGEST_SOURCES',
+                  v: 'Optional JSON map of per-source ingest keys and maxClassification ceilings for closed RF/Lattice partners.',
+                },
+                {
+                  k: 'SDK_MAX_CLASSIFICATION',
+                  v: 'Ceiling for entities exported on /api/sdk/stream and the public map (default UNCLASSIFIED). SECRET/CONFIDENTIAL never render on the public COP when this is UNCLASSIFIED/FOUO.',
+                },
+                {
                   k: 'OSIRIS_TELEGRAM_CHANNELS',
                   v: 'Comma-separated public Telegram channel names (no @) for the Telegram OSINT layer, overriding the curated default set.',
                 },

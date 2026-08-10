@@ -207,7 +207,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       createDot(map, 'dot-fire', isGhost ? phantomPurple : '#E65100', 10);
       createDot(map, 'dot-cctv', cameraColor, 10);
 
-      const sources = ['flights','military','jets','private-fl','satellites','earthquakes','gdelt','gps-jamming','day-night','cctv','fires','weather','infrastructure','maritime','maritime-choke','maritime-ships','live-news','sigint-news','conflict-zones', 'war-alerts-targets', 'war-alerts-lines', 'balloons', 'radiation', 'ip-sweep-devices', 'ip-sweep-pulse', 'ip-sweep-connections', 'scan-targets', 'sdk-entities', 'sdk-links', 'malware-nodes', 'network-mesh', 'cyber-arcs', 'cyber-heads', 'cyber-impacts', 'gdelt-events', 'cf-outages', 'cf-attacks'];
+      const sources = ['flights','military','jets','private-fl','satellites','earthquakes','gdelt','gps-jamming','ew-signals','day-night','cctv','fires','weather','infrastructure','maritime','maritime-choke','maritime-ships','live-news','sigint-news','conflict-zones', 'war-alerts-targets', 'war-alerts-lines', 'balloons', 'radiation', 'ip-sweep-devices', 'ip-sweep-pulse', 'ip-sweep-connections', 'scan-targets', 'sdk-entities', 'sdk-links', 'malware-nodes', 'network-mesh', 'cyber-arcs', 'cyber-heads', 'cyber-impacts', 'gdelt-events', 'cf-outages', 'cf-attacks'];
       sources.forEach(s => map.addSource(s, { type: 'geojson', data: EMPTY_FC }));
 
       // ── FLIGHT ROUTE VISUALIZATION SOURCES & LAYERS ──
@@ -411,6 +411,26 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       map.addLayer({ id: 'jam-label', type: 'symbol', source: 'gps-jamming', layout: {
         'text-field': ['concat','GPS JAM ',['to-string',['get','severity']],'%'], 'text-size': 10, 'text-font': ['Open Sans Bold'], 'text-allow-overlap': true,
       }, paint: { 'text-color': '#D32F2F', 'text-halo-color': '#000', 'text-halo-width': 1 }});
+
+      // EW / RF fused signals — magenta spectrum (UNCLASS/FOUO only in data)
+      map.addLayer({ id: 'ew-glow', type: 'circle', source: 'ew-signals', paint: {
+        'circle-radius': ['interpolate',['linear'],['zoom'], 1,14, 5,28, 10,44],
+        'circle-color': ['coalesce', ['get', 'color'], '#D500F9'],
+        'circle-opacity': 0.1, 'circle-blur': 1,
+      }});
+      map.addLayer({ id: 'ew-dots', type: 'circle', source: 'ew-signals', paint: {
+        'circle-radius': ['interpolate',['linear'],['zoom'], 1,3, 5,5, 10,8],
+        'circle-color': ['coalesce', ['get', 'color'], '#D500F9'],
+        'circle-opacity': 0.85,
+        'circle-stroke-width': 1.5,
+        'circle-stroke-color': '#F3E5F5',
+        'circle-stroke-opacity': 0.4,
+      }});
+      map.addLayer({ id: 'ew-class', type: 'symbol', source: 'ew-signals', minzoom: 3, layout: {
+        'text-field': ['concat', ['get', 'emitterClass'], ' · ', ['get', 'classification']],
+        'text-size': 9, 'text-font': ['Open Sans Bold'],
+        'text-offset': [0, 1.4], 'text-allow-overlap': false,
+      }, paint: { 'text-color': '#E1BEE7', 'text-halo-color': '#000', 'text-halo-width': 1 }});
 
       // Weather Events (NASA EONET) — deep violet
       map.addLayer({ id: 'weather-glow', type: 'circle', source: 'weather', paint: {
@@ -654,6 +674,25 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         'line-color': '#C5CAE9',
         'line-width': ['interpolate',['linear'],['zoom'], 1, 0.3, 5, 1, 10, 2],
         'line-opacity': ['interpolate',['linear'],['zoom'], 1, 0.3, 5, 0.45, 10, 0.7],
+      }});
+
+      // ── EW domain (RF association mesh) ──
+      map.addLayer({ id: 'sdk-ew-atmo', type: 'line', source: 'sdk-links', filter: ['==',['get','domain'],'EW'], paint: {
+        'line-color': '#D500F9',
+        'line-width': ['interpolate',['linear'],['zoom'], 1, 2, 5, 6, 10, 10],
+        'line-opacity': 0.05,
+        'line-blur': 4,
+      }});
+      map.addLayer({ id: 'sdk-ew-glow', type: 'line', source: 'sdk-links', filter: ['==',['get','domain'],'EW'], paint: {
+        'line-color': '#EA80FC',
+        'line-width': ['interpolate',['linear'],['zoom'], 1, 0.8, 5, 2.2, 10, 4],
+        'line-opacity': ['interpolate',['linear'],['zoom'], 1, 0.1, 5, 0.18, 10, 0.28],
+        'line-blur': 1.5,
+      }});
+      map.addLayer({ id: 'sdk-ew', type: 'line', source: 'sdk-links', filter: ['==',['get','domain'],'EW'], paint: {
+        'line-color': ['coalesce', ['get', 'color'], '#F3E5F5'],
+        'line-width': ['interpolate',['linear'],['zoom'], 1, 0.25, 5, 0.9, 10, 1.6],
+        'line-opacity': ['interpolate',['linear'],['zoom'], 1, 0.35, 5, 0.55, 10, 0.75],
       }});
 
       // Maritime Ships (moving entities) — ocean teal family
@@ -1039,7 +1078,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       'ADS-B → Lattice': 'https://opensky-network.org',
       'Naval Intelligence': 'https://www.odni.gov',
     };
-    ['sdk-sea','sdk-sea-glow','sdk-air','sdk-air-glow','sdk-intel','sdk-intel-glow'].forEach(layer => {
+    ['sdk-sea','sdk-sea-glow','sdk-air','sdk-air-glow','sdk-intel','sdk-intel-glow','sdk-ew','sdk-ew-glow'].forEach(layer => {
       map.on('click', layer, e => {
         if (!e.features?.length) return;
         const p = e.features[0].properties as any;
@@ -1093,7 +1132,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     });
 
     // ── Generic hover for clickables ──
-    ['conflict-icons','cctv-dots','eq-circles','sat-dots','fires-heat','gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','news-dots','sigint-news-dots','balloon-dots','rad-dots','ship-dots','sweep-device-dots','scan-targets-dots','sdk-sea','sdk-sea-glow','sdk-sea-atmo','sdk-air','sdk-air-glow','sdk-air-atmo','sdk-intel','sdk-intel-glow','sdk-intel-atmo','malware-dots','cyber-heads','gdelt-events-dots','cf-outage-dots','cf-attack-dots'].forEach(layer => {
+    ['conflict-icons','cctv-dots','eq-circles','sat-dots','fires-heat','gdelt-dots','weather-dots','infra-dots','maritime-dots','choke-dots','news-dots','sigint-news-dots','balloon-dots','rad-dots','ship-dots','sweep-device-dots','scan-targets-dots','sdk-sea','sdk-sea-glow','sdk-sea-atmo','sdk-air','sdk-air-glow','sdk-air-atmo','sdk-intel','sdk-intel-glow','sdk-intel-atmo','sdk-ew','sdk-ew-glow','sdk-ew-atmo','malware-dots','cyber-heads','gdelt-events-dots','cf-outage-dots','cf-attack-dots','ew-dots'].forEach(layer => {
       map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
     });
@@ -1608,6 +1647,32 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
 
   useEffect(() => {
     if (!mapReady) return;
+    const signals = activeLayers.ew_rf && Array.isArray(data.ew_signals) ? data.ew_signals : [];
+    // Classification gate: never render SECRET/CONFIDENTIAL on the public map
+    const allowed = new Set(['UNCLASSIFIED', 'FOUO']);
+    setGeo(
+      'ew-signals',
+      signals
+        .filter((s: any) => allowed.has(String(s.classification || 'UNCLASSIFIED').toUpperCase()))
+        .map((s: any) => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [s.lng, s.lat] },
+          properties: {
+            id: s.id,
+            name: s.name,
+            threat: s.threat,
+            classification: s.classification || 'UNCLASSIFIED',
+            emitterClass: s.emitterClass || 'unknown',
+            centerHz: s.centerHz,
+            color: s.color || '#D500F9',
+            source: s.source,
+          },
+        }))
+    );
+  }, [mapReady, data.ew_signals, activeLayers.ew_rf, setGeo]);
+
+  useEffect(() => {
+    if (!mapReady) return;
     setGeo('cctv', activeLayers.cctv && data.cameras ? data.cameras.map((c: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [c.lng, c.lat] }, properties: { id: c.id, name: c.name, city: c.city, country: c.country, source: c.source, feed_url: c.feed_url, stream_url: c.stream_url, stream_type: c.stream_type, external_url: c.external_url } })) : []);
   }, [mapReady, data.cameras, activeLayers.cctv, setGeo]);
 
@@ -1644,12 +1709,13 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   }, [mapReady, data.radiation, activeLayers.radiation, setGeo]);
 
   // ══ OSIRIS SDK — Lattice Sensor Mesh ══
-  // Uses real submarine cable data for SEA domain, curated routes for AIR/INTEL
+  // Uses real submarine cable data for SEA domain, curated routes for AIR/INTEL,
+  // and Polybolos association LineStrings for EW fusion links.
   useEffect(() => {
     if (!mapReady) return;
     setGeo('sdk-entities', []);
 
-    const anySDK = activeLayers.sdk_sea || activeLayers.sdk_air || activeLayers.sdk_naval;
+    const anySDK = activeLayers.sdk_sea || activeLayers.sdk_air || activeLayers.sdk_naval || activeLayers.sdk_ew;
     if (!anySDK) {
       setGeo('sdk-links', []);
       return;
@@ -1682,8 +1748,23 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       }
     }
 
+    // ── EW DOMAIN: Polybolos L1/L2 association links ──
+    if (activeLayers.sdk_ew && Array.isArray(data.fusion_links)) {
+      for (const feat of data.fusion_links) {
+        if (!feat?.geometry) continue;
+        links.push({
+          ...feat,
+          properties: {
+            ...(feat.properties || {}),
+            domain: 'EW',
+            color: feat.properties?.color || '#D500F9',
+          },
+        });
+      }
+    }
+
     setGeo('sdk-links', links);
-  }, [mapReady, activeLayers.sdk_sea, activeLayers.sdk_air, activeLayers.sdk_naval, data.submarine_cables, setGeo]);
+  }, [mapReady, activeLayers.sdk_sea, activeLayers.sdk_air, activeLayers.sdk_naval, activeLayers.sdk_ew, data.submarine_cables, data.fusion_links, setGeo]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -1779,6 +1860,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     setVis(['network-mesh-atmo', 'network-mesh-glow', 'network-mesh-core'], activeLayers.internet_outages || activeLayers.malware);
     setVis(['cyber-arcs-atmo','cyber-arcs-glow','cyber-arcs-core','cyber-arcs-flow','cyber-heads','cyber-impacts','cyber-labels'], (activeLayers as any).cyber_attacks);
     setVis(['jam-fill','jam-label'], activeLayers.gps_jamming);
+    setVis(['ew-glow','ew-dots','ew-class'], activeLayers.ew_rf);
     setVis(['day-night-fill'], activeLayers.day_night);
     setVis(['fl-commercial'], activeLayers.flights);
     setVis(['fl-private'], activeLayers.private);
@@ -1800,6 +1882,7 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     setVis(['sdk-sea','sdk-sea-glow','sdk-sea-atmo'], activeLayers.sdk_sea !== false);
     setVis(['sdk-air','sdk-air-glow','sdk-air-atmo'], activeLayers.sdk_air !== false);
     setVis(['sdk-intel','sdk-intel-glow','sdk-intel-atmo'], activeLayers.sdk_naval !== false);
+    setVis(['sdk-ew','sdk-ew-glow','sdk-ew-atmo'], activeLayers.sdk_ew !== false);
     // Sweep layers always visible when data is present (controlled by useEffect)
     setVis(['sweep-connections','sweep-pulse-ring','sweep-device-glow','sweep-device-dots','sweep-device-labels'], true);
   }, [mapReady, activeLayers, setVis]);
