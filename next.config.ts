@@ -4,6 +4,8 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   serverExternalPackages: ['ws'],
   transpilePackages: ['react-map-gl', 'mapbox-gl', 'maplibre-gl'],
+  // Allow computer-use / headless browsers hitting 127.0.0.1 in Cloud Agent VMs
+  allowedDevOrigins: ['127.0.0.1', 'localhost'],
   typescript: {
     ignoreBuildErrors: true,
   },

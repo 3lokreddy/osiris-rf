@@ -613,6 +613,13 @@ export const API_GROUPS: ApiGroup[] = [
 }`,
       },
       {
+        path: '/api/sdk/entities',
+        method: 'GET',
+        summary: 'Returns a classification-filtered COP snapshot (entities + associations) for the map and /walkthrough UI.',
+        returns: ['sdk', 'maxClassification', 'entityCount', 'associationCount', 'entities', 'associations', 'timestamp'],
+        env: ['SDK_MAX_CLASSIFICATION'],
+      },
+      {
         path: '/api/sdk/ingest',
         method: 'GET',
         summary: 'Reports how many external entities / associations are currently held, plus recent ingest history.',

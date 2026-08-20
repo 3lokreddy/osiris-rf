@@ -276,8 +276,15 @@ export default function Dashboard() {
   const [liveFeedName, setLiveFeedName] = useState('');
   const [liveFeedEmbedAllowed, setLiveFeedEmbedAllowed] = useState(true);
 
-  // Splash screen
+  // Splash screen — skip when deep-linking into a layer preset (walkthrough)
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get('layers') || p.get('lat')) {
+        setShowSplash(false);
+        return;
+      }
+    }
     const splashTimer = setTimeout(() => setShowSplash(false), 2500);
     return () => clearTimeout(splashTimer);
   }, []);
@@ -298,6 +305,20 @@ export default function Dashboard() {
       });
     }
 
+    const latQ = parseFloat(p.get('lat') || '');
+    const lngQ = parseFloat(p.get('lng') || '');
+    const zoomQ = parseFloat(p.get('zoom') || '');
+    if (Number.isFinite(latQ) && Number.isFinite(lngQ)) {
+      setTimeout(() => {
+        setFlyToLocation({
+          lat: latQ,
+          lng: lngQ,
+          zoom: Number.isFinite(zoomQ) ? zoomQ : 9,
+          ts: Date.now(),
+        });
+      }, 1200);
+    }
+
     // Probe which credential-gated feeds this deployment has configured, so the
     // layer panel can hide toggles that could never return data.
     fetch('/api/cloudflare-radar?probe=1')
@@ -306,7 +327,9 @@ export default function Dashboard() {
       .catch(() => { /* leave the layer hidden */ });
 
     // Delay geolocation until map is ready (after splash screen clears)
+    // Skip IP geo when walkthrough deep-link already set a target
     const geoTimer = setTimeout(() => {
+      if (Number.isFinite(latQ) && Number.isFinite(lngQ)) return;
       fetch('/api/geo')
         .then(r => r.json())
         .then(geo => {
@@ -809,6 +832,111 @@ export default function Dashboard() {
     activeLayers.sdk_ew,
     activeLayers.ew_rf,
   ]);
+
+  // Merge closed-source / walkthrough ingest from Polybolos store into the map overlay
+  useEffect(() => {
+    let cancelled = false;
+    const pull = async () => {
+      try {
+        const res = await fetch('/api/sdk/entities');
+        if (!res.ok || cancelled) return;
+        const snap = await res.json();
+        const entities = Array.isArray(snap.entities) ? snap.entities : [];
+        const associations = Array.isArray(snap.associations) ? snap.associations : [];
+
+        const allowed = new Set(['UNCLASSIFIED', 'FOUO']);
+        const ingestedSignals = entities
+          .filter((e: any) =>
+            (e.entityType === 'SIGNAL' || e.domain === 'EW') &&
+            allowed.has(String(e.classification || 'UNCLASSIFIED').toUpperCase())
+          )
+          .map((s: any) => ({
+            id: s.id,
+            name: s.name,
+            lat: s.position?.lat,
+            lng: s.position?.lng,
+            threat: s.threat,
+            classification: s.classification,
+            emitterClass: s.properties?.rf?.emitterClass,
+            centerHz: s.properties?.rf?.centerHz,
+            bearingDeg: s.properties?.rf?.bearingDeg,
+            source: s.source?.provider,
+            feed: s.source?.feed,
+            confidence: s.source?.confidence,
+            timestamp: s.timestamp,
+            color: s.display?.color || '#D500F9',
+            glow: s.display?.glow,
+          }))
+          .filter((s: any) => typeof s.lat === 'number' && typeof s.lng === 'number');
+
+        const byId = new Map(entities.map((e: any) => [e.id, e]));
+        const fusion_links = associations
+          .map((link: any) => {
+            const from = byId.get(link.fromId);
+            const to = byId.get(link.toId);
+            if (!from?.position || !to?.position) return null;
+            return {
+              type: 'Feature',
+              geometry: {
+                type: 'LineString',
+                coordinates: [
+                  [from.position.lng, from.position.lat],
+                  [to.position.lng, to.position.lat],
+                ],
+              },
+              properties: {
+                id: link.id,
+                domain: 'EW',
+                kind: link.kind,
+                confidence: link.confidence,
+                color: '#D500F9',
+                fromName: from.name,
+                toName: to.name,
+                rationale: link.rationale,
+              },
+            };
+          })
+          .filter(Boolean);
+
+        if (cancelled) return;
+        setFusionOverlay((prev) => {
+          const seen = new Set(ingestedSignals.map((s: any) => s.id));
+          const mergedSignals = [
+            ...ingestedSignals,
+            ...(prev.ew_signals || []).filter((s: any) => !seen.has(s.id)),
+          ];
+          const linkIds = new Set(fusion_links.map((f: any) => f.properties?.id));
+          const mergedLinks = [
+            ...fusion_links,
+            ...(prev.fusion_links || []).filter((f: any) => !linkIds.has(f.properties?.id)),
+          ];
+          return {
+            ...prev,
+            ew_signals: mergedSignals,
+            fusion_links: activeLayers.sdk_ew ? mergedLinks : prev.fusion_links,
+            fusion_associations: associations.slice(0, 50).map((a: any) => ({
+              id: a.id,
+              kind: a.kind,
+              fromId: a.fromId,
+              toId: a.toId,
+              confidence: a.confidence,
+              distanceM: a.distanceM,
+              rationale: a.rationale,
+            })),
+          };
+        });
+      } catch {
+        // store empty until first ingest
+      }
+    };
+
+    pull();
+    const t = setInterval(pull, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [activeLayers.sdk_ew]);
 
   const totalFlights = useMemo(() => (
     (data.commercial_flights?.length||0)+(data.private_flights?.length||0)+(data.private_jets?.length||0)+(data.military_flights?.length||0)
